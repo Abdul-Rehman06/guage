@@ -1,0 +1,914 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Credit Status — The Score Machine</title>
+
+<!--
+  ============================================================================
+  THE SCORE MACHINE — CREDIT STATUS PANEL  (LIGHT THEME + DEV CONSOLE)
+  ----------------------------------------------------------------------------
+  Single-file, zero-dependency. Vanilla JS + inline SVG.
+
+  FOR THE DEV TEAM
+  ----------------------------------------------------------------------------
+  1. DATA IN:  edit `SCORE_DATA` or call TSM.render(payload) after load.
+  2. DEV MODE: `DEV_MODE` in section 1. Set it to false and the whole
+               console is never rendered. Press "D" to show/hide it.
+               Section 8 can be deleted outright before shipping.
+  3. LOGOS:    each bureau accepts `logo: "https://…"`. If empty, a styled
+               text wordmark renders instead.
+  4. BANDS:    FICO 8 ranges live in `BANDS`. Change ranges/colors/labels
+               and the arc, ticks, pill and legend all follow.
+  5. THEME:    page chrome = CSS vars in :root. Dial internals = the `DIAL`
+               object in JS. Two blocks, that's the whole theme.
+  6. NO DATA:  score of 0 / null renders "AWAITING PULL" (needle at 300).
+  7. A11Y:     role="meter" with aria values. Respects prefers-reduced-motion.
+
+  PUBLIC API  (also usable straight from the browser console)
+  ----------------------------------------------------------------------------
+  TSM.render(data)               re-render everything from a payload
+  TSM.sweep()                    replay the full 300 → score ignition sweep
+  TSM.setScore('equifax', 712)   animate one gauge from where it sits to 712
+  TSM.setPrevious('equifax', 640) update the "change since previous" chip
+  TSM.setAll(780)                set all three at once
+  TSM.randomize()                random scores across all three
+  TSM.timing({duration:2200})    tune the animation speed
+  ============================================================================
+-->
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+<style>
+/* ─────────────────────────────  TOKENS  ───────────────────────────── */
+:root{
+  --bg:          #F1F4F9;
+  --panel:       #FFFFFF;
+  --card:        #FFFFFF;
+  --well:        #F7F9FC;
+  --hairline:    rgba(16,24,40,.09);
+  --hairline-2:  rgba(16,24,40,.16);
+
+  --ink:         #0E1626;
+  --ink-2:       #56607A;
+  --ink-3:       #8B95A8;
+
+  --b-poor:      #E0313F;
+  --b-fair:      #ED7B12;
+  --b-good:      #CFA400;
+  --b-vgood:     #55B336;
+  --b-exc:       #00A473;
+
+  --tu:          #0091B6;
+  --exp:         #8E2C7E;
+  --efx:         #B0132F;
+
+  --shadow:      0 1px 2px rgba(16,24,40,.05), 0 20px 48px -22px rgba(16,24,40,.28);
+
+  --font-display:'Chakra Petch', system-ui, sans-serif;
+  --font-body:   'Inter', system-ui, sans-serif;
+  --font-mono:   'IBM Plex Mono', ui-monospace, monospace;
+}
+
+*,*::before,*::after{ box-sizing:border-box; }
+html,body{ margin:0; padding:0; }
+body{
+  background:
+    radial-gradient(1100px 520px at 50% -10%, rgba(0,145,182,.10), transparent 62%),
+    radial-gradient(760px 420px at 88% 0%, rgba(142,44,126,.07), transparent 60%),
+    var(--bg);
+  color:var(--ink);
+  font-family:var(--font-body);
+  -webkit-font-smoothing:antialiased;
+  padding:28px 18px 56px;
+}
+
+/* ─────────────────────────────  SHELL  ───────────────────────────── */
+.panel{
+  max-width:1280px; margin:0 auto;
+  background:var(--panel);
+  border:1px solid var(--hairline);
+  border-radius:20px;
+  box-shadow:var(--shadow);
+  overflow:hidden;
+  position:relative;
+}
+.panel::before{
+  content:''; position:absolute; inset:0 0 auto 0; height:3px; z-index:2;
+  background:linear-gradient(90deg,var(--b-poor),var(--b-fair),var(--b-good),var(--b-vgood),var(--b-exc));
+  transform-origin:left;
+  animation:strip 1.1s cubic-bezier(.22,1,.36,1) both;
+}
+@keyframes strip{ from{ transform:scaleX(0); } to{ transform:scaleX(1); } }
+
+/* ─────────────────────────────  HEADER  ───────────────────────────── */
+.head{
+  display:flex; align-items:flex-end; justify-content:space-between; gap:20px; flex-wrap:wrap;
+  padding:28px 28px 22px;
+  border-bottom:1px solid var(--hairline);
+}
+.eyebrow{
+  font-family:var(--font-mono); font-size:10.5px; font-weight:600;
+  letter-spacing:.18em; text-transform:uppercase; color:var(--ink-3);
+  display:flex; align-items:center; gap:9px; margin:0 0 9px;
+}
+.pulse{ width:6px; height:6px; border-radius:50%; background:var(--b-exc); box-shadow:0 0 0 0 rgba(0,164,115,.55); animation:pulse 2.2s infinite; }
+@keyframes pulse{ 70%{ box-shadow:0 0 0 7px rgba(0,164,115,0); } 100%{ box-shadow:0 0 0 0 rgba(0,164,115,0); } }
+
+h1{
+  font-family:var(--font-display); font-weight:700; font-size:clamp(26px,3.4vw,38px);
+  letter-spacing:-.01em; margin:0; line-height:1.05; color:var(--ink);
+}
+h1 .sub{ display:block; font-size:.42em; font-weight:500; letter-spacing:.14em; text-transform:uppercase; color:var(--ink-2); margin-top:9px; }
+
+.btn{
+  font-family:var(--font-mono); font-size:11px; font-weight:600; letter-spacing:.1em; text-transform:uppercase;
+  color:var(--ink-2); background:#fff;
+  border:1px solid var(--hairline-2); border-radius:9px;
+  padding:10px 15px; cursor:pointer; display:inline-flex; align-items:center; gap:8px;
+  transition:color .18s, border-color .18s, background .18s, box-shadow .18s;
+}
+.btn:hover{ color:var(--ink); border-color:rgba(16,24,40,.3); background:var(--well); box-shadow:0 2px 8px -2px rgba(16,24,40,.14); }
+.btn:focus-visible{ outline:2px solid var(--tu); outline-offset:2px; }
+.btn svg{ width:13px; height:13px; }
+
+/* ─────────────────────────────  GAUGE GRID  ───────────────────────────── */
+.grid{
+  display:grid; grid-template-columns:repeat(3,1fr); gap:1px;
+  background:var(--hairline);
+  border-bottom:1px solid var(--hairline);
+}
+.gauge-card{
+  background:var(--card); padding:24px 20px 22px;
+  display:flex; flex-direction:column; align-items:center;
+  position:relative;
+}
+.gauge-card::after{
+  content:''; position:absolute; top:0; left:12%; right:12%; height:2px;
+  background:linear-gradient(90deg,transparent,var(--accent),transparent); opacity:.7;
+}
+
+.card-top{ width:100%; display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:6px; }
+.brand{ display:flex; align-items:center; height:24px; }
+.brand img{ max-height:22px; width:auto; display:block; }
+.wordmark{ font-family:var(--font-display); font-weight:700; font-size:16px; letter-spacing:-.01em; color:var(--accent); }
+.stamp{
+  font-family:var(--font-mono); font-size:10px; font-weight:500; letter-spacing:.08em;
+  color:var(--ink-3); background:var(--well);
+  border:1px solid var(--hairline); border-radius:6px; padding:5px 8px; white-space:nowrap;
+}
+
+.dial{ width:100%; max-width:310px; display:block; }
+
+.readout{ text-align:center; margin-top:-16px; }
+.value{
+  font-family:var(--font-display); font-weight:700; font-variant-numeric:tabular-nums;
+  font-size:56px; line-height:1; letter-spacing:-.02em; color:var(--ink);
+}
+.value.empty{ color:var(--ink-3); }
+.band-pill{
+  display:inline-block; margin-top:10px;
+  font-family:var(--font-mono); font-size:10.5px; font-weight:600; letter-spacing:.16em; text-transform:uppercase;
+  padding:6px 12px; border-radius:999px;
+  color:var(--band); background:color-mix(in srgb, var(--band) 10%, #fff);
+  border:1px solid color-mix(in srgb, var(--band) 32%, #fff);
+  transition:color .45s, background .45s, border-color .45s;
+}
+
+.delta{
+  width:100%; margin-top:20px; padding-top:16px; border-top:1px solid var(--hairline);
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+}
+.delta-label{ font-family:var(--font-mono); font-size:10px; font-weight:500; letter-spacing:.12em; text-transform:uppercase; color:var(--ink-3); }
+.delta-val{
+  font-family:var(--font-display); font-weight:600; font-size:15px; font-variant-numeric:tabular-nums;
+  display:inline-flex; align-items:center; gap:6px;
+  padding:5px 10px; border-radius:8px;
+  opacity:0; transform:translateY(4px); transition:opacity .45s .5s, transform .45s .5s;
+}
+.ready .delta-val{ opacity:1; transform:none; }
+.delta-val.up  { color:var(--b-exc);  background:rgba(0,164,115,.10); }
+.delta-val.down{ color:var(--b-poor); background:rgba(224,49,63,.10); }
+.delta-val.flat{ color:var(--ink-3);  background:var(--well); }
+
+/* ─────────────────────────────  LEGEND  ───────────────────────────── */
+.legend{
+  display:flex; flex-wrap:wrap; gap:6px 22px; justify-content:center;
+  padding:15px 24px; border-bottom:1px solid var(--hairline);
+  background:var(--well);
+}
+.legend div{ display:flex; align-items:center; gap:7px; font-family:var(--font-mono); font-size:10px; letter-spacing:.07em; color:var(--ink-2); text-transform:uppercase; }
+.legend i{ width:14px; height:3px; border-radius:2px; display:block; }
+
+/* ─────────────────────────────  READOUT STRIP  ───────────────────────────── */
+.strip{ display:grid; grid-template-columns:repeat(5,1fr); gap:1px; background:var(--hairline); }
+.cell{ background:var(--card); padding:20px 18px; }
+.cell-label{
+  font-family:var(--font-mono); font-size:9.5px; font-weight:500; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--ink-3); margin-bottom:10px; display:flex; align-items:center; gap:7px;
+}
+.cell-label i{ width:5px; height:5px; border-radius:50%; background:currentColor; flex:none; }
+.cell-value{
+  font-family:var(--font-display); font-weight:700; font-size:26px; font-variant-numeric:tabular-nums;
+  letter-spacing:-.01em; line-height:1; color:var(--ink);
+}
+.cell-note{ font-family:var(--font-mono); font-size:10px; color:var(--ink-3); margin-top:8px; }
+.t-good{ color:var(--b-exc); } .t-warn{ color:var(--b-fair); } .t-bad{ color:var(--b-poor); } .t-mute{ color:var(--ink-3); }
+
+/* ══════════════════════════════════════════════════════════════════════
+   DEV CONSOLE  —  safe to delete this whole block for production
+   ══════════════════════════════════════════════════════════════════════ */
+.dev{
+  position:fixed; right:18px; bottom:18px; z-index:99;
+  width:min(360px, calc(100vw - 36px));
+  background:#fff; border:1px solid var(--hairline-2); border-radius:14px;
+  box-shadow:0 24px 60px -24px rgba(16,24,40,.45);
+  font-family:var(--font-mono); font-size:11px; color:var(--ink-2);
+  overflow:hidden;
+}
+.dev-head{
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+  padding:11px 14px; cursor:pointer; user-select:none;
+  background:var(--ink); color:#fff;
+}
+.dev-head b{ font-size:10px; font-weight:600; letter-spacing:.16em; text-transform:uppercase; }
+.dev-head span{ font-size:9.5px; opacity:.55; letter-spacing:.1em; }
+.dev-body{ padding:14px; max-height:min(70vh, 620px); overflow-y:auto; }
+.dev.collapsed .dev-body{ display:none; }
+
+.dev-row{ padding:12px 0; border-bottom:1px dashed var(--hairline); }
+.dev-row:first-child{ padding-top:0; }
+.dev-row:last-child{ border-bottom:0; padding-bottom:0; }
+.dev-row > label{
+  display:flex; align-items:center; justify-content:space-between; gap:8px;
+  font-size:10px; font-weight:600; letter-spacing:.12em; text-transform:uppercase;
+  color:var(--ink); margin-bottom:9px;
+}
+.dev-row > label em{ font-style:normal; font-weight:500; letter-spacing:.06em; text-transform:none; color:var(--ink-3); }
+
+.dev-line{ display:flex; align-items:center; gap:9px; }
+.dev-line + .dev-line{ margin-top:8px; }
+.dev-line small{ width:54px; flex:none; font-size:9.5px; letter-spacing:.08em; text-transform:uppercase; color:var(--ink-3); }
+
+.dev input[type=range]{
+  flex:1; -webkit-appearance:none; appearance:none; height:4px; border-radius:3px;
+  background:var(--hairline-2); outline:none; cursor:pointer; min-width:0;
+}
+.dev input[type=range]::-webkit-slider-thumb{
+  -webkit-appearance:none; width:15px; height:15px; border-radius:50%;
+  background:#fff; border:2px solid var(--accent, #0E1626); cursor:grab;
+  box-shadow:0 1px 4px rgba(16,24,40,.3);
+}
+.dev input[type=range]::-moz-range-thumb{
+  width:15px; height:15px; border-radius:50%; border:2px solid var(--accent, #0E1626);
+  background:#fff; cursor:grab; box-shadow:0 1px 4px rgba(16,24,40,.3);
+}
+.dev input[type=range]:focus-visible{ outline:2px solid var(--tu); outline-offset:3px; }
+
+.dev input[type=number]{
+  font-family:var(--font-mono); font-size:12px; font-weight:600; color:var(--ink);
+  width:64px; flex:none; padding:6px 7px; text-align:center;
+  border:1px solid var(--hairline-2); border-radius:7px; background:var(--well);
+}
+.dev input:focus{ outline:2px solid var(--tu); outline-offset:1px; }
+
+.chips{ display:flex; flex-wrap:wrap; gap:6px; }
+.chip{
+  font-family:var(--font-mono); font-size:9.5px; font-weight:600; letter-spacing:.08em; text-transform:uppercase;
+  padding:6px 9px; border-radius:7px; cursor:pointer;
+  border:1px solid var(--hairline-2); background:#fff; color:var(--ink-2);
+  transition:background .15s, color .15s, border-color .15s;
+}
+.chip:hover{ background:var(--ink); color:#fff; border-color:var(--ink); }
+.chip:focus-visible{ outline:2px solid var(--tu); outline-offset:2px; }
+.chip.solid{ background:var(--ink); color:#fff; border-color:var(--ink); }
+.chip.solid:hover{ opacity:.85; }
+
+/* ─────────────────────────────  RESPONSIVE  ───────────────────────────── */
+@media (max-width:960px){
+  .grid{ grid-template-columns:1fr; }
+  .strip{ grid-template-columns:repeat(2,1fr); }
+  .strip .cell:last-child{ grid-column:1 / -1; }
+}
+@media (max-width:520px){
+  body{ padding:14px 10px 32px; }
+  .head{ padding:22px 18px 18px; }
+  .strip{ grid-template-columns:1fr; }
+  .value{ font-size:48px; }
+  .dev{ right:10px; left:10px; bottom:10px; width:auto; }
+}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{ animation-duration:.001ms !important; transition-duration:.001ms !important; }
+}
+</style>
+</head>
+
+<body>
+
+<main class="panel" id="panel">
+
+  <header class="head">
+    <div>
+      <p class="eyebrow"><span class="pulse"></span> <span id="hdr-status">Live tri-bureau analysis</span></p>
+      <h1 id="hdr-name">—<span class="sub" id="hdr-sub">Credit Status</span></h1>
+    </div>
+    <button class="btn" id="replay" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>
+      </svg>
+      Run gauges
+    </button>
+  </header>
+
+  <section class="grid" id="grid" aria-label="Credit scores by bureau"></section>
+
+  <div class="legend" id="legend"></div>
+
+  <section class="strip" id="strip" aria-label="Report summary"></section>
+
+</main>
+
+<script>
+(function(){
+'use strict';
+
+/* ══════════════════════════════════════════════════════════════════════
+   1 ·  DATA + FLAGS
+   ══════════════════════════════════════════════════════════════════════ */
+const SCORE_DATA = {
+  clientName : 'Crystal Williams',
+  subtitle   : 'Credit Status',
+  statusLine : 'Live tri-bureau analysis',
+
+  bureaus: [
+    { id:'transunion', name:'TransUnion', accent:'#0091B6', logo:'', score:575, previous:null, pulled:'Aug 15, 2026' },
+    { id:'experian',   name:'Experian',   accent:'#8E2C7E', logo:'', score:555, previous:null, pulled:'Aug 15, 2026' },
+    { id:'equifax',    name:'Equifax',    accent:'#B0132F', logo:'', score:569, previous:null, pulled:'Aug 15, 2026' }
+  ],
+
+  summary: {
+    previousReportDate : null,
+    newestReportDate   : '08/15/26',
+    negativeItems      : 34,
+    removed            : 0,
+    added              : 34,
+    removedAsOf        : '2026-08-15'
+  }
+};
+
+/* set to false to ship. Or use: /[?&]dev=1/.test(location.search) */
+const DEV_MODE = true;
+
+/* ══════════════════════════════════════════════════════════════════════
+   2 ·  SCALE, BANDS & DIAL THEME
+   ══════════════════════════════════════════════════════════════════════ */
+const MIN = 300, MAX = 850;
+
+const BANDS = [
+  { from:300, to:579, label:'Poor',        color:'#E0313F' },
+  { from:580, to:669, label:'Fair',        color:'#ED7B12' },
+  { from:670, to:739, label:'Good',        color:'#CFA400' },
+  { from:740, to:799, label:'Very Good',   color:'#55B336' },
+  { from:800, to:850, label:'Exceptional', color:'#00A473' }
+];
+
+const DIAL = {
+  bezel        : 'rgba(16,24,40,.08)',
+  trackOpacity : 0.20,
+  tickMinor    : 'rgba(16,24,40,.20)',
+  tickMajor    : 'rgba(16,24,40,.48)',
+  tickLabel    : '#8B95A8',
+  needle       : '#0E1626',
+  needleTail   : 'rgba(16,24,40,.28)',
+  capFill      : '#FFFFFF',
+  capStroke    : 'rgba(16,24,40,.20)',
+  glowBlur     : 3.2
+};
+
+const CX = 150, CY = 142, R_ARC = 92, R_TICK = 106, R_LABEL = 122;
+const START = -125, SWEEP = 250;
+
+/* tunable at runtime — TSM.timing({duration:2200}) */
+const TIMING = {
+  duration : 1500,   // full ignition sweep, ms
+  nudge    : 340,    // short move while dragging a slider, ms
+  stagger  : 150     // delay between the three gauges, ms
+};
+
+const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ══════════════════════════════════════════════════════════════════════
+   3 ·  HELPERS
+   ══════════════════════════════════════════════════════════════════════ */
+const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
+const toDeg = v => START + ((clamp(v,MIN,MAX) - MIN) / (MAX - MIN)) * SWEEP;
+const valid = v => Number.isFinite(v) && v > 0;
+
+function pt(r, deg){
+  const a = deg * Math.PI / 180;
+  return [ CX + r * Math.sin(a), CY - r * Math.cos(a) ];
+}
+function arcPath(r, d1, d2){
+  const [x1,y1] = pt(r,d1), [x2,y2] = pt(r,d2);
+  const large = (d2 - d1) > 180 ? 1 : 0;
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+}
+function bandFor(v){
+  for (const b of BANDS) if (v <= b.to) return b;
+  return BANDS[BANDS.length - 1];
+}
+
+/* the number moves straight to target; the needle gets one damped overshoot */
+const easeNumber = t => t === 1 ? 1 : 1 - Math.pow(2, -10 * t);
+function easeNeedle(t){ const s = .55, u = t - 1; return u*u*((s+1)*u + s) + 1; }
+
+const SVGNS = 'http://www.w3.org/2000/svg';
+const el = (tag, attrs) => {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  return n;
+};
+
+/* ══════════════════════════════════════════════════════════════════════
+   4 ·  DIAL DRAWING
+   ══════════════════════════════════════════════════════════════════════ */
+function buildDial(uid){
+  const svg = el('svg', { viewBox:'0 0 300 246', class:'dial', role:'img', 'aria-hidden':'true', focusable:'false' });
+
+  const defs = el('defs');
+  const f = el('filter', { id:'glow-' + uid, x:'-60%', y:'-60%', width:'220%', height:'220%' });
+  f.appendChild(el('feGaussianBlur', { stdDeviation:String(DIAL.glowBlur), result:'b' }));
+  const merge = el('feMerge');
+  merge.appendChild(el('feMergeNode', { in:'b' }));
+  merge.appendChild(el('feMergeNode', { in:'SourceGraphic' }));
+  f.appendChild(merge); defs.appendChild(f); svg.appendChild(defs);
+
+  /* outer bezel guide */
+  svg.appendChild(el('path', {
+    d: arcPath(R_ARC + 20, START - 4, START + SWEEP + 4),
+    fill:'none', stroke:DIAL.bezel, 'stroke-width':'1'
+  }));
+
+  /* dim 300–850 band track */
+  BANDS.forEach(b => {
+    const d1 = toDeg(b.from), d2 = toDeg(b.to === MAX ? MAX : b.to + 1);
+    svg.appendChild(el('path', {
+      d: arcPath(R_ARC, d1 + .7, d2 - .7),
+      fill:'none', stroke:b.color, 'stroke-width':'11',
+      'stroke-linecap':'butt', opacity:String(DIAL.trackOpacity)
+    }));
+  });
+
+  /* ticks */
+  const majors = [MIN].concat(BANDS.slice(1).map(b => b.from)).concat([MAX])
+    .filter((v,i,a) => a.indexOf(v) === i).sort((a,b) => a - b);
+
+  for (let v = MIN; v <= MAX; v += 25){
+    if (majors.indexOf(v) > -1) continue;
+    const d = toDeg(v), p1 = pt(R_TICK, d), p2 = pt(R_TICK + 5, d);
+    svg.appendChild(el('line', { x1:p1[0], y1:p1[1], x2:p2[0], y2:p2[1], stroke:DIAL.tickMinor, 'stroke-width':'1', 'stroke-linecap':'round' }));
+  }
+  majors.forEach(v => {
+    const d = toDeg(v), p1 = pt(R_TICK, d), p2 = pt(R_TICK + 10, d), lp = pt(R_LABEL, d);
+    svg.appendChild(el('line', { x1:p1[0], y1:p1[1], x2:p2[0], y2:p2[1], stroke:DIAL.tickMajor, 'stroke-width':'2', 'stroke-linecap':'round' }));
+    const t = el('text', {
+      x:lp[0], y:lp[1], fill:DIAL.tickLabel, 'font-size':'11', 'font-family':"'IBM Plex Mono', monospace",
+      'font-weight':'500', 'text-anchor':'middle', 'dominant-baseline':'central'
+    });
+    t.textContent = v; svg.appendChild(t);
+  });
+
+  /* live arc — recolours as the needle crosses each band */
+  const live = el('path', {
+    d:'', fill:'none', stroke:BANDS[0].color, 'stroke-width':'11',
+    'stroke-linecap':'round', filter:'url(#glow-' + uid + ')'
+  });
+  live.style.transition = 'stroke .45s ease';
+  svg.appendChild(live);
+
+  /* needle */
+  const needle = el('g', { transform:'rotate(' + START + ' ' + CX + ' ' + CY + ')' });
+  needle.appendChild(el('path', { d:'M ' + (CX-4.6) + ' ' + CY + ' L ' + CX + ' ' + (CY - (R_ARC - 15)) + ' L ' + (CX+4.6) + ' ' + CY + ' Z', fill:DIAL.needle }));
+  needle.appendChild(el('path', { d:'M ' + (CX-4.6) + ' ' + CY + ' L ' + CX + ' ' + (CY + 18) + ' L ' + (CX+4.6) + ' ' + CY + ' Z', fill:DIAL.needleTail }));
+  const tip = el('circle', { cx:CX, cy:CY - (R_ARC - 15), r:'3.2', fill:BANDS[0].color });
+  tip.style.transition = 'fill .45s ease';
+  needle.appendChild(tip);
+  svg.appendChild(needle);
+
+  /* pivot cap */
+  svg.appendChild(el('circle', { cx:CX, cy:CY, r:'13', fill:DIAL.capFill, stroke:DIAL.capStroke, 'stroke-width':'1.5' }));
+  const hub = el('circle', { cx:CX, cy:CY, r:'5', fill:BANDS[0].color });
+  hub.style.transition = 'fill .45s ease';
+  svg.appendChild(hub);
+
+  return { svg, live, needle, tip, hub };
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   5 ·  GAUGE COMPONENT
+   ══════════════════════════════════════════════════════════════════════ */
+function makeGauge(bureau, index){
+  const state   = { score: bureau.score, previous: bureau.previous };
+  let   current = MIN;      // where the needle physically sits right now
+  let   raf     = null;
+
+  const card = document.createElement('article');
+  card.className = 'gauge-card';
+  card.style.setProperty('--accent', bureau.accent);
+
+  const top = document.createElement('div');
+  top.className = 'card-top';
+  const brand = document.createElement('div');
+  brand.className = 'brand';
+  brand.innerHTML = bureau.logo
+    ? '<img src="' + bureau.logo + '" alt="' + bureau.name + '">'
+    : '<span class="wordmark">' + bureau.name + '</span>';
+  const stamp = document.createElement('span');
+  stamp.className = 'stamp';
+  stamp.textContent = bureau.pulled || '—';
+  top.append(brand, stamp);
+  card.appendChild(top);
+
+  const dial = buildDial(bureau.id + '-' + index);
+  card.appendChild(dial.svg);
+
+  const readout = document.createElement('div');
+  readout.className = 'readout';
+  readout.setAttribute('role', 'meter');
+  readout.setAttribute('aria-label', bureau.name + ' credit score');
+  readout.setAttribute('aria-valuemin', MIN);
+  readout.setAttribute('aria-valuemax', MAX);
+
+  const value = document.createElement('div');
+  value.className = 'value';
+  const pill = document.createElement('div');
+  pill.className = 'band-pill';
+  readout.append(value, pill);
+  card.appendChild(readout);
+
+  const delta = document.createElement('div');
+  delta.className = 'delta';
+  const dl = document.createElement('span');
+  dl.className = 'delta-label';
+  dl.textContent = 'Change since previous pull';
+  const dv = document.createElement('span');
+  dv.className = 'delta-val';
+  delta.append(dl, dv);
+  card.appendChild(delta);
+
+  /* ---------- painting ---------- */
+  function paint(displayVal, needleVal){
+    const empty = !valid(state.score);
+    const b = bandFor(displayVal);
+    const c = empty ? '#8B95A8' : b.color;
+
+    if (needleVal > MIN + 0.4){
+      dial.live.setAttribute('d', arcPath(R_ARC, toDeg(MIN), toDeg(needleVal)));
+    } else {
+      dial.live.setAttribute('d', '');
+    }
+    dial.live.setAttribute('stroke', c);
+    dial.tip.setAttribute('fill', c);
+    dial.hub.setAttribute('fill', c);
+    dial.needle.setAttribute('transform', 'rotate(' + toDeg(needleVal).toFixed(2) + ' ' + CX + ' ' + CY + ')');
+
+    if (empty){
+      value.textContent = '––';
+      value.classList.add('empty');
+      pill.textContent = 'Awaiting pull';
+      pill.style.setProperty('--band', '#8B95A8');
+      readout.removeAttribute('aria-valuenow');
+    } else {
+      value.textContent = Math.round(displayVal);
+      value.classList.remove('empty');
+      pill.textContent = b.label;
+      pill.style.setProperty('--band', b.color);
+      readout.setAttribute('aria-valuenow', Math.round(displayVal));
+    }
+  }
+
+  function updateDelta(){
+    dv.className = 'delta-val';
+    const s = state.score, p = state.previous;
+    if (valid(s) && valid(p)){
+      const diff = clamp(s, MIN, MAX) - clamp(p, MIN, MAX);
+      dv.classList.add(diff > 0 ? 'up' : diff < 0 ? 'down' : 'flat');
+      dv.textContent = diff === 0 ? '● No change' : (diff > 0 ? '▲ +' : '▼ ') + diff;
+    } else {
+      dv.classList.add('flat');
+      dv.textContent = '● First pull';
+    }
+  }
+
+  /* ---------- animation ---------- */
+  const targetOf = () => valid(state.score) ? clamp(state.score, MIN, MAX) : MIN;
+
+  function animateTo(to, dur, delay){
+    if (raf){ cancelAnimationFrame(raf); raf = null; }
+    const from = current, span = to - from;
+
+    if (REDUCED || dur <= 0 || Math.abs(span) < 0.5){
+      current = to; paint(to, to); card.classList.add('ready'); return;
+    }
+
+    card.classList.remove('ready');
+    const t0 = performance.now() + (delay || 0);
+
+    (function frame(now){
+      const t = clamp((now - t0) / dur, 0, 1);
+      if (now >= t0){
+        const shown  = from + span * easeNumber(t);
+        const needle = clamp(from + span * easeNeedle(t), MIN, MAX);
+        current = needle;
+        paint(shown, needle);
+      }
+      if (t < 1){ raf = requestAnimationFrame(frame); }
+      else { current = to; paint(to, to); card.classList.add('ready'); raf = null; }
+    })(performance.now());
+  }
+
+  /* ---------- per-gauge API ---------- */
+  const api = {
+    card: card,
+    id:   bureau.id,
+    name: bureau.name,
+    get score(){ return state.score; },
+    get previous(){ return state.previous; },
+
+    /* full ignition: park at 300, then climb to the score */
+    sweep: function(){
+      if (raf){ cancelAnimationFrame(raf); raf = null; }
+      current = MIN;
+      paint(MIN, MIN);
+      updateDelta();
+      animateTo(targetOf(), TIMING.duration, index * TIMING.stagger);
+    },
+
+    /* move from wherever the needle is right now to a new score */
+    setScore: function(v, dur){
+      state.score = (v === '' || v === null || v === undefined) ? null : Number(v);
+      updateDelta();
+      animateTo(targetOf(), dur === undefined ? TIMING.nudge : dur, 0);
+    },
+
+    setPrevious: function(v){
+      state.previous = (v === '' || v === null || v === undefined) ? null : Number(v);
+      updateDelta();
+    },
+
+    setStamp: function(txt){ stamp.textContent = txt || '—'; }
+  };
+
+  paint(MIN, MIN);
+  updateDelta();
+  return api;
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   6 ·  SUMMARY STRIP + LEGEND
+   ══════════════════════════════════════════════════════════════════════ */
+function buildStrip(s){
+  const cells = [
+    { label:'Previous report',    value: s.previousReportDate || 'N/A', tone: s.previousReportDate ? '' : 't-mute', dot:'var(--ink-3)' },
+    { label:'Newest report',      value: s.newestReportDate   || '—',   tone:'',       dot:'var(--tu)' },
+    { label:'Negative items',     value: s.negativeItems == null ? '—' : s.negativeItems, tone:'t-warn', dot:'var(--b-fair)' },
+    { label:'Removed',            value: s.removed == null ? '—' : s.removed, tone: s.removed > 0 ? 't-good' : 't-mute',
+      note: s.removedAsOf ? 'As of ' + s.removedAsOf : '', dot:'var(--b-exc)' },
+    { label:'New since previous', value: s.added == null ? '—' : s.added, tone: s.added > 0 ? 't-bad' : 't-mute', dot:'var(--b-poor)' }
+  ];
+  return cells.map(function(c){
+    return '<div class="cell">'
+      + '<div class="cell-label" style="color:' + c.dot + '"><i></i><span style="color:var(--ink-3)">' + c.label + '</span></div>'
+      + '<div class="cell-value ' + c.tone + '">' + c.value + '</div>'
+      + (c.note ? '<div class="cell-note">' + c.note + '</div>' : '')
+      + '</div>';
+  }).join('');
+}
+
+function buildLegend(){
+  return BANDS.map(function(b){
+    return '<div><i style="background:' + b.color + '"></i>' + b.label + ' · ' + b.from + '–' + b.to + '</div>';
+  }).join('');
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   7 ·  TOP-LEVEL API
+   ══════════════════════════════════════════════════════════════════════ */
+let gauges = [];
+let DATA   = SCORE_DATA;
+
+function render(data){
+  DATA = data || DATA;
+
+  document.getElementById('hdr-name').firstChild.textContent = (DATA.clientName || '—').toUpperCase();
+  document.getElementById('hdr-sub').textContent    = DATA.subtitle   || 'Credit Status';
+  document.getElementById('hdr-status').textContent = DATA.statusLine || 'Live tri-bureau analysis';
+  document.title = (DATA.clientName || 'Client') + ' — Credit Status';
+
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  gauges = (DATA.bureaus || []).map(function(b, i){
+    const g = makeGauge(b, i);
+    grid.appendChild(g.card);
+    return g;
+  });
+
+  document.getElementById('legend').innerHTML = buildLegend();
+  document.getElementById('strip').innerHTML  = buildStrip(DATA.summary || {});
+
+  sweep();
+}
+
+function find(id){ return gauges.filter(function(g){ return g.id === id; })[0]; }
+function sweep(){ gauges.forEach(function(g){ g.sweep(); }); }
+function setScore(id, v, dur){ const g = find(id); if (g) g.setScore(v, dur); }
+function setPrev(id, v){ const g = find(id); if (g) g.setPrevious(v); }
+function setAll(v, dur){ gauges.forEach(function(g){ g.setScore(v, dur); }); }
+function randomize(dur){
+  gauges.forEach(function(g){ g.setScore(MIN + Math.round(Math.random() * (MAX - MIN)), dur); });
+}
+function timing(o){ Object.assign(TIMING, o || {}); return TIMING; }
+
+document.getElementById('replay').addEventListener('click', sweep);
+
+window.TSM = {
+  render: render, sweep: sweep, setScore: setScore, setPrevious: setPrev,
+  setAll: setAll, randomize: randomize, timing: timing,
+  BANDS: BANDS, TIMING: TIMING,
+  get data(){ return DATA; },
+  get gauges(){ return gauges; }
+};
+
+/* ══════════════════════════════════════════════════════════════════════
+   8 ·  DEV CONSOLE  —  delete this whole section for production
+   ══════════════════════════════════════════════════════════════════════ */
+function buildDevConsole(){
+  const box = document.createElement('aside');
+  box.className = 'dev';
+  box.innerHTML =
+    '<div class="dev-head" id="dev-toggle"><b>Gauge console</b><span>Press D</span></div>' +
+    '<div class="dev-body" id="dev-body"></div>';
+  document.body.appendChild(box);
+
+  const body = box.querySelector('#dev-body');
+  box.querySelector('#dev-toggle').addEventListener('click', function(){ box.classList.toggle('collapsed'); });
+
+  /* ---- one row per bureau: score + previous ---- */
+  DATA.bureaus.forEach(function(b){
+    const row = document.createElement('div');
+    row.className = 'dev-row';
+    row.style.setProperty('--accent', b.accent);
+    row.innerHTML =
+      '<label>' + b.name + ' <em class="js-band"></em></label>' +
+      '<div class="dev-line"><small>Score</small>' +
+        '<input type="range" class="js-r" min="' + MIN + '" max="' + MAX + '" step="1" value="' + (b.score || MIN) + '">' +
+        '<input type="number" class="js-n" min="0" max="' + MAX + '" step="1" value="' + (b.score || '') + '"></div>' +
+      '<div class="dev-line"><small>Previous</small>' +
+        '<input type="range" class="js-pr" min="' + MIN + '" max="' + MAX + '" step="1" value="' + (b.previous || MIN) + '">' +
+        '<input type="number" class="js-pn" min="0" max="' + MAX + '" step="1" value="' + (b.previous || '') + '"></div>';
+    row.dataset.id = b.id;
+    body.appendChild(row);
+
+    const range = row.querySelector('.js-r');
+    const num   = row.querySelector('.js-n');
+    const prng  = row.querySelector('.js-pr');
+    const pnum  = row.querySelector('.js-pn');
+    const bandLabel = row.querySelector('.js-band');
+
+    function label(){
+      const g = find(b.id);
+      bandLabel.textContent = valid(g.score) ? bandFor(clamp(g.score, MIN, MAX)).label : 'no data';
+    }
+
+    /* dragging the slider = short responsive move, needle tracks your hand */
+    range.addEventListener('input', function(){
+      num.value = range.value;
+      setScore(b.id, +range.value, TIMING.nudge);
+      label();
+    });
+
+    /* typing a number + Enter/blur = full dramatic sweep from where it sits */
+    num.addEventListener('change', function(){
+      const v = num.value === '' ? null : clamp(+num.value, 0, MAX);
+      if (v !== null) range.value = Math.max(MIN, v);
+      setScore(b.id, v, TIMING.duration);
+      label();
+    });
+
+    prng.addEventListener('input', function(){ pnum.value = prng.value; setPrev(b.id, +prng.value); });
+    pnum.addEventListener('change', function(){
+      const v = pnum.value === '' ? null : clamp(+pnum.value, 0, MAX);
+      if (v !== null) prng.value = Math.max(MIN, v);
+      setPrev(b.id, v);
+    });
+
+    label();
+  });
+
+  /* ---- band presets applied to all three ---- */
+  const presets = document.createElement('div');
+  presets.className = 'dev-row';
+  presets.innerHTML = '<label>Jump all three</label><div class="chips js-chips"></div>';
+  body.appendChild(presets);
+
+  const chipBox = presets.querySelector('.js-chips');
+  BANDS.forEach(function(b){
+    const mid = Math.round((b.from + b.to) / 2);
+    const c = document.createElement('button');
+    c.className = 'chip'; c.type = 'button';
+    c.textContent = b.label + ' · ' + mid;
+    c.addEventListener('click', function(){ setAll(mid, TIMING.duration); syncInputs(); });
+    chipBox.appendChild(c);
+  });
+  [['Random', function(){ randomize(TIMING.duration); }],
+   ['No data', function(){ setAll(null, 320); }]].forEach(function(pair){
+    const c = document.createElement('button');
+    c.className = 'chip'; c.type = 'button'; c.textContent = pair[0];
+    c.addEventListener('click', function(){ pair[1](); syncInputs(); });
+    chipBox.appendChild(c);
+  });
+
+  /* ---- animation tuning ---- */
+  const tune = document.createElement('div');
+  tune.className = 'dev-row';
+  tune.innerHTML =
+    '<label>Animation <em>milliseconds</em></label>' +
+    '<div class="dev-line"><small>Sweep</small>' +
+      '<input type="range" id="t-dur" min="300" max="3500" step="50" value="' + TIMING.duration + '">' +
+      '<input type="number" id="t-durn" value="' + TIMING.duration + '"></div>' +
+    '<div class="dev-line"><small>Stagger</small>' +
+      '<input type="range" id="t-stag" min="0" max="600" step="10" value="' + TIMING.stagger + '">' +
+      '<input type="number" id="t-stagn" value="' + TIMING.stagger + '"></div>';
+  body.appendChild(tune);
+
+  function bindTiming(rangeSel, numSel, key){
+    const r = tune.querySelector(rangeSel), n = tune.querySelector(numSel);
+    function apply(v){ const o = {}; o[key] = v; timing(o); r.value = v; n.value = v; }
+    r.addEventListener('input',  function(){ apply(+r.value); });
+    n.addEventListener('change', function(){ apply(+n.value); });
+  }
+  bindTiming('#t-dur',  '#t-durn',  'duration');
+  bindTiming('#t-stag', '#t-stagn', 'stagger');
+
+  /* ---- actions ---- */
+  const actions = document.createElement('div');
+  actions.className = 'dev-row';
+  actions.innerHTML =
+    '<label>Actions</label>' +
+    '<div class="chips">' +
+      '<button class="chip solid" type="button" id="a-sweep">Run ignition sweep</button>' +
+      '<button class="chip" type="button" id="a-reset">Reset to payload</button>' +
+      '<button class="chip" type="button" id="a-log">Log JSON</button>' +
+    '</div>';
+  body.appendChild(actions);
+
+  actions.querySelector('#a-sweep').addEventListener('click', sweep);
+
+  actions.querySelector('#a-reset').addEventListener('click', function(){
+    DATA.bureaus.forEach(function(b){ setScore(b.id, b.score, 0); setPrev(b.id, b.previous); });
+    syncInputs();
+    sweep();
+  });
+
+  const logBtn = actions.querySelector('#a-log');
+  logBtn.addEventListener('click', function(){
+    const out = gauges.map(function(g){ return { id:g.id, score:g.score, previous:g.previous }; });
+    console.log(JSON.stringify(out, null, 2));
+    logBtn.textContent = 'Logged to console';
+    setTimeout(function(){ logBtn.textContent = 'Log JSON'; }, 1400);
+  });
+
+  function syncInputs(){
+    body.querySelectorAll('.dev-row[data-id]').forEach(function(row){
+      const g = find(row.dataset.id);
+      if (!g) return;
+      row.querySelector('.js-r').value  = valid(g.score) ? clamp(g.score, MIN, MAX) : MIN;
+      row.querySelector('.js-n').value  = valid(g.score) ? g.score : '';
+      row.querySelector('.js-pr').value = valid(g.previous) ? clamp(g.previous, MIN, MAX) : MIN;
+      row.querySelector('.js-pn').value = valid(g.previous) ? g.previous : '';
+      row.querySelector('.js-band').textContent = valid(g.score) ? bandFor(clamp(g.score, MIN, MAX)).label : 'no data';
+    });
+  }
+
+  /* "D" toggles the console — ignored while typing in a field */
+  document.addEventListener('keydown', function(e){
+    const tag = (e.target.tagName || '').toLowerCase();
+    if (tag === 'input' || tag === 'textarea' || e.metaKey || e.ctrlKey || e.altKey) return;
+    if (e.key && e.key.toLowerCase() === 'd') box.classList.toggle('collapsed');
+  });
+}
+
+/* ══════════════════════════════════════════════════════════════════════ */
+document.addEventListener('DOMContentLoaded', function(){
+  render(SCORE_DATA);
+  if (DEV_MODE) buildDevConsole();
+});
+
+})();
+</script>
+</body>
+</html>

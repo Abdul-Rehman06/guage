@@ -1,0 +1,628 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Credit Status — The Score Machine</title>
+
+<!--
+  ============================================================================
+  THE SCORE MACHINE — CREDIT STATUS PANEL
+  ----------------------------------------------------------------------------
+  Single-file, zero-dependency. Vanilla JS + inline SVG.
+  Everything below the CONFIG block is generic — feed it data, it renders.
+
+  FOR THE DEV TEAM
+  ----------------------------------------------------------------------------
+  1. DATA IN:  edit `SCORE_DATA` (line ~430) or call
+               TSM.render(yourDataObject) after page load.
+  2. REPLAY:   TSM.replay() re-runs the needle sweep + count-up.
+  3. LOGOS:    each bureau accepts `logo: "https://…"`. If empty, a styled
+               text wordmark renders instead. Drop the real PNG/SVG URLs in.
+  4. BANDS:    FICO 8 ranges are in `BANDS`. Change ranges/colors/labels there
+               and the arc, ticks, pill and legend all follow automatically.
+  5. NO DATA:  score of 0 / null / undefined renders the "AWAITING PULL" state
+               (needle parked at 300, value shows as ––).
+  6. A11Y:     each gauge is role="meter" with aria values. Respects
+               prefers-reduced-motion (animation is skipped, not broken).
+  ============================================================================
+-->
+
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Chakra+Petch:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600;700&display=swap" rel="stylesheet">
+
+<style>
+/* ─────────────────────────────  TOKENS  ───────────────────────────── */
+:root{
+  /* surfaces — gunmetal instrument panel */
+  --bg:          #0B0E14;
+  --panel:       #121722;
+  --panel-2:     #161C29;
+  --card:        #141A26;
+  --hairline:    rgba(255,255,255,.07);
+  --hairline-2:  rgba(255,255,255,.12);
+
+  /* type */
+  --ink:         #EEF2F8;
+  --ink-2:       #9AA5B8;
+  --ink-3:       #5D6779;
+
+  /* score bands */
+  --b-poor:      #FF3B47;
+  --b-fair:      #FF8A1F;
+  --b-good:      #F2C21B;
+  --b-vgood:     #7ED957;
+  --b-exc:       #00D68F;
+
+  /* bureau brand accents */
+  --tu:          #00A6CE;
+  --exp:         #A0348C;
+  --efx:         #C0163A;
+
+  --shadow:      0 1px 0 rgba(255,255,255,.04) inset, 0 18px 40px -18px rgba(0,0,0,.9);
+
+  --font-display:'Chakra Petch', system-ui, sans-serif;
+  --font-body:   'Inter', system-ui, sans-serif;
+  --font-mono:   'IBM Plex Mono', ui-monospace, monospace;
+}
+
+*,*::before,*::after{ box-sizing:border-box; }
+html,body{ margin:0; padding:0; }
+body{
+  background:
+    radial-gradient(1100px 520px at 50% -8%, rgba(0,166,206,.10), transparent 62%),
+    radial-gradient(760px 420px at 88% 0%, rgba(160,52,140,.09), transparent 60%),
+    var(--bg);
+  color:var(--ink);
+  font-family:var(--font-body);
+  -webkit-font-smoothing:antialiased;
+  padding:28px 18px 56px;
+}
+
+/* ─────────────────────────────  SHELL  ───────────────────────────── */
+.panel{
+  max-width:1280px; margin:0 auto;
+  background:linear-gradient(180deg, var(--panel) 0%, var(--panel-2) 100%);
+  border:1px solid var(--hairline);
+  border-radius:20px;
+  box-shadow:var(--shadow);
+  overflow:hidden;
+  position:relative;
+}
+/* the ignition strip — sweeps once on load */
+.panel::before{
+  content:''; position:absolute; inset:0 0 auto 0; height:2px;
+  background:linear-gradient(90deg,var(--b-poor),var(--b-fair),var(--b-good),var(--b-vgood),var(--b-exc));
+  transform-origin:left;
+  animation:strip 1.1s cubic-bezier(.22,1,.36,1) both;
+}
+@keyframes strip{ from{ transform:scaleX(0); } to{ transform:scaleX(1); } }
+
+/* ─────────────────────────────  HEADER  ───────────────────────────── */
+.head{
+  display:flex; align-items:flex-end; justify-content:space-between; gap:20px; flex-wrap:wrap;
+  padding:26px 28px 22px;
+  border-bottom:1px solid var(--hairline);
+}
+.eyebrow{
+  font-family:var(--font-mono); font-size:10.5px; font-weight:600;
+  letter-spacing:.18em; text-transform:uppercase; color:var(--ink-3);
+  display:flex; align-items:center; gap:9px; margin:0 0 9px;
+}
+.pulse{ width:6px; height:6px; border-radius:50%; background:var(--b-exc); box-shadow:0 0 0 0 rgba(0,214,143,.6); animation:pulse 2.2s infinite; }
+@keyframes pulse{ 70%{ box-shadow:0 0 0 7px rgba(0,214,143,0); } 100%{ box-shadow:0 0 0 0 rgba(0,214,143,0); } }
+
+h1{
+  font-family:var(--font-display); font-weight:700; font-size:clamp(26px,3.4vw,38px);
+  letter-spacing:-.01em; margin:0; line-height:1.05;
+}
+h1 .sub{ display:block; font-size:.42em; font-weight:500; letter-spacing:.14em; text-transform:uppercase; color:var(--ink-2); margin-top:9px; }
+
+.btn{
+  font-family:var(--font-mono); font-size:11px; font-weight:600; letter-spacing:.1em; text-transform:uppercase;
+  color:var(--ink-2); background:rgba(255,255,255,.04);
+  border:1px solid var(--hairline-2); border-radius:9px;
+  padding:10px 15px; cursor:pointer; display:inline-flex; align-items:center; gap:8px;
+  transition:color .18s, border-color .18s, background .18s;
+}
+.btn:hover{ color:var(--ink); border-color:rgba(255,255,255,.26); background:rgba(255,255,255,.07); }
+.btn:focus-visible{ outline:2px solid var(--tu); outline-offset:2px; }
+.btn svg{ width:13px; height:13px; }
+
+/* ─────────────────────────────  GAUGE GRID  ───────────────────────────── */
+.grid{
+  display:grid; grid-template-columns:repeat(3,1fr); gap:1px;
+  background:var(--hairline);
+  border-bottom:1px solid var(--hairline);
+}
+.gauge-card{
+  background:var(--card); padding:24px 20px 22px;
+  display:flex; flex-direction:column; align-items:center;
+  position:relative;
+}
+/* brand accent bleed at the top of each card */
+.gauge-card::after{
+  content:''; position:absolute; top:0; left:12%; right:12%; height:1px;
+  background:linear-gradient(90deg,transparent,var(--accent),transparent); opacity:.55;
+}
+
+.card-top{ width:100%; display:flex; align-items:center; justify-content:space-between; gap:12px; margin-bottom:6px; }
+.brand{ display:flex; align-items:center; height:24px; }
+.brand img{ max-height:22px; width:auto; display:block; }
+.wordmark{
+  font-family:var(--font-display); font-weight:700; font-size:16px; letter-spacing:-.01em;
+  color:var(--accent);
+}
+.stamp{
+  font-family:var(--font-mono); font-size:10px; font-weight:500; letter-spacing:.08em;
+  color:var(--ink-3); border:1px solid var(--hairline); border-radius:6px; padding:5px 8px; white-space:nowrap;
+}
+
+.dial{ width:100%; max-width:310px; display:block; }
+
+/* readout under the dial */
+.readout{ text-align:center; margin-top:-16px; }
+.value{
+  font-family:var(--font-display); font-weight:700; font-variant-numeric:tabular-nums;
+  font-size:56px; line-height:1; letter-spacing:-.02em;
+  color:var(--ink); text-shadow:0 0 34px var(--accent-glow, transparent);
+  transition:text-shadow .5s;
+}
+.value.empty{ color:var(--ink-3); text-shadow:none; }
+.band-pill{
+  display:inline-block; margin-top:10px;
+  font-family:var(--font-mono); font-size:10.5px; font-weight:600; letter-spacing:.16em; text-transform:uppercase;
+  padding:6px 12px; border-radius:999px;
+  color:var(--band); background:color-mix(in srgb, var(--band) 14%, transparent);
+  border:1px solid color-mix(in srgb, var(--band) 40%, transparent);
+  transition:color .45s, background .45s, border-color .45s;
+}
+
+/* delta row */
+.delta{
+  width:100%; margin-top:20px; padding-top:16px; border-top:1px solid var(--hairline);
+  display:flex; align-items:center; justify-content:space-between; gap:10px;
+}
+.delta-label{ font-family:var(--font-mono); font-size:10px; font-weight:500; letter-spacing:.12em; text-transform:uppercase; color:var(--ink-3); }
+.delta-val{
+  font-family:var(--font-display); font-weight:600; font-size:15px; font-variant-numeric:tabular-nums;
+  display:inline-flex; align-items:center; gap:6px;
+  padding:5px 10px; border-radius:8px;
+  opacity:0; transform:translateY(4px); transition:opacity .5s .9s, transform .5s .9s;
+}
+.ready .delta-val{ opacity:1; transform:none; }
+.delta-val.up  { color:var(--b-exc);  background:rgba(0,214,143,.10); }
+.delta-val.down{ color:var(--b-poor); background:rgba(255,59,71,.10); }
+.delta-val.flat{ color:var(--ink-3);  background:rgba(255,255,255,.05); }
+
+/* ─────────────────────────────  LEGEND  ───────────────────────────── */
+.legend{
+  display:flex; flex-wrap:wrap; gap:6px 22px; justify-content:center;
+  padding:15px 24px; border-bottom:1px solid var(--hairline);
+  background:rgba(0,0,0,.16);
+}
+.legend div{ display:flex; align-items:center; gap:7px; font-family:var(--font-mono); font-size:10px; letter-spacing:.07em; color:var(--ink-3); text-transform:uppercase; }
+.legend i{ width:14px; height:3px; border-radius:2px; display:block; }
+
+/* ─────────────────────────────  READOUT STRIP  ───────────────────────────── */
+.strip{ display:grid; grid-template-columns:repeat(5,1fr); gap:1px; background:var(--hairline); }
+.cell{ background:var(--card); padding:20px 18px; }
+.cell-label{
+  font-family:var(--font-mono); font-size:9.5px; font-weight:500; letter-spacing:.14em; text-transform:uppercase;
+  color:var(--ink-3); margin-bottom:10px; display:flex; align-items:center; gap:7px;
+}
+.cell-label i{ width:5px; height:5px; border-radius:50%; background:currentColor; flex:none; }
+.cell-value{
+  font-family:var(--font-display); font-weight:700; font-size:26px; font-variant-numeric:tabular-nums;
+  letter-spacing:-.01em; line-height:1;
+}
+.cell-note{ font-family:var(--font-mono); font-size:10px; color:var(--ink-3); margin-top:8px; }
+.t-good{ color:var(--b-exc); } .t-warn{ color:var(--b-fair); } .t-bad{ color:var(--b-poor); } .t-mute{ color:var(--ink-3); }
+
+/* ─────────────────────────────  RESPONSIVE  ───────────────────────────── */
+@media (max-width:960px){
+  .grid{ grid-template-columns:1fr; }
+  .strip{ grid-template-columns:repeat(2,1fr); }
+  .strip .cell:last-child{ grid-column:1 / -1; }
+}
+@media (max-width:520px){
+  body{ padding:14px 10px 32px; }
+  .head{ padding:20px 18px 18px; }
+  .strip{ grid-template-columns:1fr; }
+  .value{ font-size:48px; }
+}
+
+@media (prefers-reduced-motion:reduce){
+  *,*::before,*::after{ animation-duration:.001ms !important; transition-duration:.001ms !important; }
+}
+</style>
+</head>
+
+<body>
+
+<main class="panel" id="panel">
+
+  <header class="head">
+    <div>
+      <p class="eyebrow"><span class="pulse"></span> <span id="hdr-status">Live tri-bureau analysis</span></p>
+      <h1 id="hdr-name">—<span class="sub" id="hdr-sub">Credit Status</span></h1>
+    </div>
+    <button class="btn" id="replay" type="button">
+      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <path d="M3 12a9 9 0 1 0 3-6.7"/><path d="M3 4v5h5"/>
+      </svg>
+      Run gauges
+    </button>
+  </header>
+
+  <section class="grid" id="grid" aria-label="Credit scores by bureau"></section>
+
+  <div class="legend" id="legend"></div>
+
+  <section class="strip" id="strip" aria-label="Report summary"></section>
+
+</main>
+
+<script>
+(function(){
+'use strict';
+
+/* ══════════════════════════════════════════════════════════════════════
+   1 ·  DATA  —  swap this out for your API payload
+   ══════════════════════════════════════════════════════════════════════ */
+const SCORE_DATA = {
+  clientName : 'Crystal Williams',
+  subtitle   : 'Credit Status',
+  statusLine : 'Live tri-bureau analysis',
+
+  bureaus: [
+    { id:'transunion', name:'TransUnion', accent:'#00A6CE', logo:'', score:575, previous:null, pulled:'Aug 15, 2026' },
+    { id:'experian',   name:'Experian',   accent:'#C55BB0', logo:'', score:555, previous:null, pulled:'Aug 15, 2026' },
+    { id:'equifax',    name:'Equifax',    accent:'#E63B5C', logo:'', score:569, previous:null, pulled:'Aug 15, 2026' }
+  ],
+
+  summary: {
+    previousReportDate : null,          // null → renders N/A
+    newestReportDate   : '08/15/26',
+    negativeItems      : 34,
+    removed            : 0,
+    added              : 34,
+    removedAsOf        : '2026-08-15'
+  }
+};
+
+/* ══════════════════════════════════════════════════════════════════════
+   2 ·  SCALE & BANDS  —  edit here, everything else follows
+   ══════════════════════════════════════════════════════════════════════ */
+const MIN = 300, MAX = 850;
+
+const BANDS = [
+  { from:300, to:579, label:'Poor',        color:'#FF3B47' },
+  { from:580, to:669, label:'Fair',        color:'#FF8A1F' },
+  { from:670, to:739, label:'Good',        color:'#F2C21B' },
+  { from:740, to:799, label:'Very Good',   color:'#7ED957' },
+  { from:800, to:850, label:'Exceptional', color:'#00D68F' }
+];
+
+/* dial geometry — 250° sweep, 0° = straight up, clockwise positive */
+const CX = 150, CY = 142, R_ARC = 92, R_TICK = 106, R_LABEL = 122;
+const START = -125, SWEEP = 250;
+const DURATION = 1500, STAGGER = 150;
+
+const REDUCED = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+
+/* ══════════════════════════════════════════════════════════════════════
+   3 ·  GEOMETRY HELPERS
+   ══════════════════════════════════════════════════════════════════════ */
+const clamp = (v,a,b) => Math.min(b, Math.max(a, v));
+const toDeg = v => START + ((clamp(v,MIN,MAX) - MIN) / (MAX - MIN)) * SWEEP;
+
+function pt(r, deg){
+  const a = deg * Math.PI / 180;
+  return [ CX + r * Math.sin(a), CY - r * Math.cos(a) ];
+}
+function arcPath(r, d1, d2){
+  const [x1,y1] = pt(r,d1), [x2,y2] = pt(r,d2);
+  const large = (d2 - d1) > 180 ? 1 : 0;
+  return `M ${x1.toFixed(2)} ${y1.toFixed(2)} A ${r} ${r} 0 ${large} 1 ${x2.toFixed(2)} ${y2.toFixed(2)}`;
+}
+function bandFor(v){
+  for (const b of BANDS) if (v <= b.to) return b;
+  return BANDS[BANDS.length - 1];
+}
+
+/* easing — number climbs monotonically, needle is allowed to overshoot */
+const easeNumber = t => t === 1 ? 1 : 1 - Math.pow(2, -10 * t);
+function easeNeedle(t){ const s = .55, u = t - 1; return u*u*((s+1)*u + s) + 1; }
+
+/* ══════════════════════════════════════════════════════════════════════
+   4 ·  GAUGE COMPONENT
+   ══════════════════════════════════════════════════════════════════════ */
+const SVGNS = 'http://www.w3.org/2000/svg';
+const el = (tag, attrs) => {
+  const n = document.createElementNS(SVGNS, tag);
+  for (const k in attrs) n.setAttribute(k, attrs[k]);
+  return n;
+};
+
+function buildDial(uid){
+  const svg = el('svg', {
+    viewBox:'0 0 300 246', class:'dial',
+    role:'img', 'aria-hidden':'true', focusable:'false'
+  });
+
+  /* soft glow filter for the live arc + needle tip */
+  const defs = el('defs');
+  const f = el('filter', { id:`glow-${uid}`, x:'-60%', y:'-60%', width:'220%', height:'220%' });
+  f.appendChild(el('feGaussianBlur', { stdDeviation:'5', result:'b' }));
+  const merge = el('feMerge');
+  merge.appendChild(el('feMergeNode', { in:'b' }));
+  merge.appendChild(el('feMergeNode', { in:'b' }));
+  merge.appendChild(el('feMergeNode', { in:'SourceGraphic' }));
+  f.appendChild(merge);
+  defs.appendChild(f);
+  svg.appendChild(defs);
+
+  /* --- bezel: two faint concentric guides, the "instrument housing" --- */
+  svg.appendChild(el('path', {
+    d: arcPath(R_ARC + 20, START - 4, START + SWEEP + 4),
+    fill:'none', stroke:'rgba(255,255,255,.055)', 'stroke-width':'1'
+  }));
+
+  /* --- dim band track: the full 300–850 rainbow at low opacity --- */
+  BANDS.forEach(b => {
+    const d1 = toDeg(b.from), d2 = toDeg(b.to === MAX ? MAX : b.to + 1);
+    svg.appendChild(el('path', {
+      d: arcPath(R_ARC, d1 + .7, d2 - .7),
+      fill:'none', stroke:b.color, 'stroke-width':'11',
+      'stroke-linecap':'butt', opacity:'.16'
+    }));
+  });
+
+  /* --- tick marks --- */
+  const majors = [MIN, ...BANDS.slice(1).map(b => b.from), 740, 800, MAX]
+    .filter((v,i,a) => a.indexOf(v) === i).sort((a,b) => a-b);
+
+  for (let v = MIN; v <= MAX; v += 25){
+    if (majors.indexOf(v) > -1) continue;
+    const d = toDeg(v), [x1,y1] = pt(R_TICK, d), [x2,y2] = pt(R_TICK + 5, d);
+    svg.appendChild(el('line', {
+      x1,y1,x2,y2, stroke:'rgba(255,255,255,.16)', 'stroke-width':'1', 'stroke-linecap':'round'
+    }));
+  }
+  majors.forEach(v => {
+    const d = toDeg(v), [x1,y1] = pt(R_TICK, d), [x2,y2] = pt(R_TICK + 10, d);
+    svg.appendChild(el('line', {
+      x1,y1,x2,y2, stroke:'rgba(255,255,255,.42)', 'stroke-width':'2', 'stroke-linecap':'round'
+    }));
+    const [lx,ly] = pt(R_LABEL, d);
+    const t = el('text', {
+      x:lx, y:ly, fill:'#5D6779', 'font-size':'11', 'font-family':"'IBM Plex Mono', monospace",
+      'font-weight':'500', 'text-anchor':'middle', 'dominant-baseline':'central'
+    });
+    t.textContent = v;
+    svg.appendChild(t);
+  });
+
+  /* --- live arc: colour snaps to the band the needle is currently in --- */
+  const live = el('path', {
+    d:'', fill:'none', stroke:BANDS[0].color, 'stroke-width':'11',
+    'stroke-linecap':'round', filter:`url(#glow-${uid})`
+  });
+  live.style.transition = 'stroke .45s ease';
+  svg.appendChild(live);
+
+  /* --- needle group --- */
+  const needle = el('g', { transform:`rotate(${START} ${CX} ${CY})` });
+  // tapered blade pointing up from pivot
+  needle.appendChild(el('path', {
+    d:`M ${CX-4.6} ${CY} L ${CX} ${CY - (R_ARC - 15)} L ${CX+4.6} ${CY} Z`,
+    fill:'#EEF2F8'
+  }));
+  // counterweight tail
+  needle.appendChild(el('path', {
+    d:`M ${CX-4.6} ${CY} L ${CX} ${CY + 18} L ${CX+4.6} ${CY} Z`,
+    fill:'rgba(238,242,248,.34)'
+  }));
+  // tip dot — takes the band colour
+  const tip = el('circle', { cx:CX, cy:CY - (R_ARC - 15), r:'3.2', fill:BANDS[0].color });
+  tip.style.transition = 'fill .45s ease';
+  needle.appendChild(tip);
+  svg.appendChild(needle);
+
+  /* --- pivot cap --- */
+  svg.appendChild(el('circle', { cx:CX, cy:CY, r:'13', fill:'#0B0E14', stroke:'rgba(255,255,255,.18)', 'stroke-width':'1.5' }));
+  const hub = el('circle', { cx:CX, cy:CY, r:'5', fill:BANDS[0].color });
+  hub.style.transition = 'fill .45s ease';
+  svg.appendChild(hub);
+
+  return { svg, live, needle, tip, hub };
+}
+
+function makeGauge(bureau, index){
+  const uid = bureau.id + '-' + index;
+  const hasScore = Number.isFinite(bureau.score) && bureau.score > 0;
+  const target = hasScore ? clamp(bureau.score, MIN, MAX) : MIN;
+
+  const card = document.createElement('article');
+  card.className = 'gauge-card';
+  card.style.setProperty('--accent', bureau.accent);
+
+  /* header row */
+  const top = document.createElement('div');
+  top.className = 'card-top';
+  const brand = document.createElement('div');
+  brand.className = 'brand';
+  brand.innerHTML = bureau.logo
+    ? `<img src="${bureau.logo}" alt="${bureau.name}">`
+    : `<span class="wordmark">${bureau.name}</span>`;
+  const stamp = document.createElement('span');
+  stamp.className = 'stamp';
+  stamp.textContent = bureau.pulled || '—';
+  top.append(brand, stamp);
+  card.appendChild(top);
+
+  /* dial */
+  const dial = buildDial(uid);
+  card.appendChild(dial.svg);
+
+  /* readout */
+  const readout = document.createElement('div');
+  readout.className = 'readout';
+  readout.setAttribute('role', 'meter');
+  readout.setAttribute('aria-label', `${bureau.name} credit score`);
+  readout.setAttribute('aria-valuemin', MIN);
+  readout.setAttribute('aria-valuemax', MAX);
+  if (hasScore) readout.setAttribute('aria-valuenow', target);
+
+  const value = document.createElement('div');
+  value.className = 'value' + (hasScore ? '' : ' empty');
+  value.textContent = hasScore ? MIN : '––';
+
+  const pill = document.createElement('div');
+  pill.className = 'band-pill';
+  pill.textContent = hasScore ? BANDS[0].label : 'Awaiting pull';
+  pill.style.setProperty('--band', hasScore ? BANDS[0].color : '#5D6779');
+
+  readout.append(value, pill);
+  card.appendChild(readout);
+
+  /* delta */
+  const delta = document.createElement('div');
+  delta.className = 'delta';
+  const dl = document.createElement('span');
+  dl.className = 'delta-label';
+  dl.textContent = 'Change since previous pull';
+  const dv = document.createElement('span');
+  dv.className = 'delta-val';
+
+  const prev = bureau.previous;
+  if (hasScore && Number.isFinite(prev) && prev > 0){
+    const diff = target - prev;
+    dv.classList.add(diff > 0 ? 'up' : diff < 0 ? 'down' : 'flat');
+    dv.textContent = (diff > 0 ? '▲ +' : diff < 0 ? '▼ ' : '● ') + (diff === 0 ? 'No change' : diff);
+  } else {
+    dv.classList.add('flat');
+    dv.textContent = '● First pull';
+  }
+  delta.append(dl, dv);
+  card.appendChild(delta);
+
+  /* ---- animation driver ---- */
+  let raf = null;
+
+  function paint(displayed, needleVal){
+    const b = bandFor(displayed);
+    // arc
+    if (needleVal > MIN + 0.4){
+      dial.live.setAttribute('d', arcPath(R_ARC, toDeg(MIN), toDeg(needleVal)));
+    } else {
+      dial.live.setAttribute('d', '');
+    }
+    dial.live.setAttribute('stroke', b.color);
+    dial.tip.setAttribute('fill', b.color);
+    dial.hub.setAttribute('fill', b.color);
+    // needle
+    dial.needle.setAttribute('transform', `rotate(${toDeg(needleVal).toFixed(2)} ${CX} ${CY})`);
+    // numbers
+    if (hasScore){
+      value.textContent = Math.round(displayed);
+      value.style.setProperty('--accent-glow', b.color + '4D');
+      pill.textContent = b.label;
+      pill.style.setProperty('--band', b.color);
+    }
+  }
+
+  function run(){
+    if (raf) cancelAnimationFrame(raf);
+    card.classList.remove('ready');
+
+    if (!hasScore){ paint(MIN, MIN); card.classList.add('ready'); return; }
+    if (REDUCED){ paint(target, target); card.classList.add('ready'); return; }
+
+    const delay = index * STAGGER;
+    const t0 = performance.now() + delay;
+    const span = target - MIN;
+
+    (function frame(now){
+      const t = clamp((now - t0) / DURATION, 0, 1);
+      if (now >= t0){
+        const shown  = MIN + span * easeNumber(t);
+        const needle = clamp(MIN + span * easeNeedle(t), MIN, MAX);
+        paint(shown, needle);
+      }
+      if (t < 1) raf = requestAnimationFrame(frame);
+      else { paint(target, target); card.classList.add('ready'); raf = null; }
+    })(performance.now());
+  }
+
+  paint(MIN, MIN);
+  return { card, run };
+}
+
+/* ══════════════════════════════════════════════════════════════════════
+   5 ·  SUMMARY STRIP + LEGEND
+   ══════════════════════════════════════════════════════════════════════ */
+function buildStrip(s){
+  const cells = [
+    { label:'Previous report',  value: s.previousReportDate || 'N/A', tone: s.previousReportDate ? '' : 't-mute', dot:'var(--ink-3)' },
+    { label:'Newest report',    value: s.newestReportDate   || '—',   tone:'', dot:'var(--tu)' },
+    { label:'Negative items',   value: s.negativeItems ?? '—',        tone:'t-warn', dot:'var(--b-fair)' },
+    { label:'Removed',          value: s.removed ?? '—',              tone: s.removed > 0 ? 't-good' : 't-mute',
+      note: s.removedAsOf ? 'As of ' + s.removedAsOf : '', dot:'var(--b-exc)' },
+    { label:'New since previous', value: s.added ?? '—',              tone: s.added > 0 ? 't-bad' : 't-mute', dot:'var(--b-poor)' }
+  ];
+
+  return cells.map(c => `
+    <div class="cell">
+      <div class="cell-label" style="color:${c.dot}"><i></i><span style="color:var(--ink-3)">${c.label}</span></div>
+      <div class="cell-value ${c.tone}">${c.value}</div>
+      ${c.note ? `<div class="cell-note">${c.note}</div>` : ''}
+    </div>`).join('');
+}
+
+const buildLegend = () => BANDS.map(b =>
+  `<div><i style="background:${b.color}"></i>${b.label} · ${b.from}–${b.to}</div>`).join('');
+
+/* ══════════════════════════════════════════════════════════════════════
+   6 ·  PUBLIC API
+   ══════════════════════════════════════════════════════════════════════ */
+let gauges = [];
+
+function render(data){
+  const d = data || SCORE_DATA;
+
+  document.getElementById('hdr-name').firstChild.textContent = (d.clientName || '—').toUpperCase();
+  document.getElementById('hdr-sub').textContent    = d.subtitle   || 'Credit Status';
+  document.getElementById('hdr-status').textContent = d.statusLine || 'Live tri-bureau analysis';
+  document.title = `${d.clientName || 'Client'} — Credit Status`;
+
+  const grid = document.getElementById('grid');
+  grid.innerHTML = '';
+  gauges = (d.bureaus || []).map((b, i) => {
+    const g = makeGauge(b, i);
+    grid.appendChild(g.card);
+    return g;
+  });
+
+  document.getElementById('legend').innerHTML = buildLegend();
+  document.getElementById('strip').innerHTML  = buildStrip(d.summary || {});
+
+  replay();
+}
+
+function replay(){ gauges.forEach(g => g.run()); }
+
+document.getElementById('replay').addEventListener('click', replay);
+
+/* fire when the panel scrolls into view (or immediately if already visible) */
+document.addEventListener('DOMContentLoaded', () => {
+  render(SCORE_DATA);
+});
+
+window.TSM = { render, replay, SCORE_DATA, BANDS };
+})();
+</script>
+</body>
+</html>
